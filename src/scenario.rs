@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+use crate::error::BenchmarkError::OtherError;
 use crate::error::BenchmarkResult;
 use crate::utils::{create_directory_if_not_exists, download_file, read_lines, url_file_name};
 use clap::ValueEnum;
@@ -32,6 +33,7 @@ pub enum Name {
 pub enum Vendor {
     Neo4j,
     Falkor,
+    Lbug,
 }
 
 #[derive(Debug, Clone)]
@@ -43,6 +45,7 @@ pub struct Spec<'a> {
     pub edges: u64,
     data_url: &'a str,
     index_url: &'a str,
+    schema_url: Option<&'a str>,
 }
 
 impl Spec<'_> {
@@ -60,6 +63,7 @@ impl Spec<'_> {
                 vendor,
                 data_url: "https://s3.eu-west-1.amazonaws.com/deps.memgraph.io/dataset/pokec/benchmark/pokec_small_import.cypher",
                 index_url: "https://s3.eu-west-1.amazonaws.com/deps.memgraph.io/dataset/pokec/benchmark/neo4j.cypher",
+                schema_url: Some("schema/lbug_users_small.cypher"),
             },
             (Name::Users, Size::Medium) => Spec {
                 name: Name::Users,
@@ -69,6 +73,7 @@ impl Spec<'_> {
                 vendor,
                 data_url: "https://s3.eu-west-1.amazonaws.com/deps.memgraph.io/dataset/pokec/benchmark/pokec_medium_import.cypher",
                 index_url: "https://s3.eu-west-1.amazonaws.com/deps.memgraph.io/dataset/pokec/benchmark/neo4j.cypher",
+                schema_url: Some("schema/lbug_users_medium.cypher"),
             },
             (Name::Users, Size::Large) => Spec {
                 name: Name::Users,
@@ -78,6 +83,7 @@ impl Spec<'_> {
                 vendor,
                 data_url: "https://s3.eu-west-1.amazonaws.com/deps.memgraph.io/dataset/pokec/benchmark/pokec_large.setup.cypher.gz",
                 index_url: "https://s3.eu-west-1.amazonaws.com/deps.memgraph.io/dataset/pokec/benchmark/neo4j.cypher",
+                schema_url: Some("schema/lbug_users_large.cypher"),
             },
         }
     }
@@ -99,6 +105,21 @@ impl Spec<'_> {
         let cached = self.cache(self.index_url.as_ref()).await?;
         info!("Loading indexes from cache file {}", cached);
         Ok(Box::pin(read_lines(cached).await?))
+    }
+
+    pub async fn init_schema_iterator(
+        &self
+    ) -> BenchmarkResult<Pin<Box<dyn Stream<Item = io::Result<String>> + Send>>> {
+        match self.schema_url {
+            Some(schema_url) => {
+                let cached = self.cache(schema_url).await?;
+                info!("Loading schema from cache file {}", cached);
+                Ok(Box::pin(read_lines(cached).await?))
+            }
+            None => Err(OtherError(
+                "No schema URL configured for this vendor".to_string(),
+            )),
+        }
     }
 
     pub async fn cache(

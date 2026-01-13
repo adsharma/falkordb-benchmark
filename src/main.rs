@@ -4,6 +4,7 @@ use benchmark::cli::Commands::GenerateAutoComplete;
 use benchmark::error::BenchmarkError::OtherError;
 use benchmark::error::BenchmarkResult;
 use benchmark::falkor::{Falkor, Started, Stopped};
+use benchmark::lbug::Lbug;
 use benchmark::neo4j_client::Neo4jClient;
 use benchmark::queries_repository::PreparedQuery;
 use benchmark::scenario::Name::Users;
@@ -12,7 +13,8 @@ use benchmark::scheduler::Msg;
 use benchmark::utils::{delete_file, file_exists, format_number};
 use benchmark::{
     scheduler, FALKOR_ERROR_REQUESTS_DURATION_HISTOGRAM,
-    FALKOR_SUCCESS_REQUESTS_DURATION_HISTOGRAM, NEO4J_ERROR_REQUESTS_DURATION_HISTOGRAM,
+    FALKOR_SUCCESS_REQUESTS_DURATION_HISTOGRAM, LBUG_ERROR_REQUESTS_DURATION_HISTOGRAM,
+    LBUG_SUCCESS_REQUESTS_DURATION_HISTOGRAM, NEO4J_ERROR_REQUESTS_DURATION_HISTOGRAM,
     NEO4J_SUCCESS_REQUESTS_DURATION_HISTOGRAM,
 };
 use clap::{Command, CommandFactory, Parser};
@@ -78,6 +80,13 @@ async fn main() -> BenchmarkResult<()> {
                         init_falkor(size, force).await?;
                     }
                 }
+                Vendor::Lbug => {
+                    if dry_run {
+                        info!("Dry run not supported for lbug");
+                    } else {
+                        init_lbug(size, force).await?;
+                    }
+                }
             }
         }
         Commands::Run {
@@ -92,6 +101,9 @@ async fn main() -> BenchmarkResult<()> {
             }
             Vendor::Falkor => {
                 run_falkor(parallel, name, mps, simulate).await?;
+            }
+            Vendor::Lbug => {
+                run_lbug(parallel, name, mps, simulate).await?;
             }
         },
 
@@ -589,4 +601,200 @@ async fn read_queries(
         }
         Err(e) => Err(OtherError(format!("Error parsing metadata: {}", e))),
     }
+}
+
+async fn run_lbug(
+    parallel: usize,
+    file_name: String,
+    mps: usize,
+    simulate: Option<usize>,
+) -> BenchmarkResult<()> {
+    if parallel == 0 {
+        return Err(OtherError(
+            "Parallelism level must be greater than zero.".to_string(),
+        ));
+    }
+    let mut lbug: Lbug = Lbug::default();
+
+    let (queries_metadata, queries) = read_queries(file_name).await?;
+
+    lbug.dump_exists_or_error(queries_metadata.dataset).await?;
+    lbug.restore_db(queries_metadata.dataset).await?;
+
+    let (node_count, relation_count) = lbug.graph_size()?;
+
+    info!(
+        "graph has {} nodes and {} relations",
+        format_number(node_count),
+        format_number(relation_count)
+    );
+
+    let (tx, rx) = tokio::sync::mpsc::channel::<Msg<PreparedQuery>>(20 * parallel);
+    let rx: Arc<Mutex<Receiver<Msg<PreparedQuery>>>> = Arc::new(Mutex::new(rx));
+
+    let number_of_queries = queries_metadata.size;
+    info!(
+        "running {} queries",
+        format_number(number_of_queries as u64)
+    );
+
+    let scheduler_handle = scheduler::spawn_scheduler::<PreparedQuery>(mps, tx.clone(), queries);
+    let mut workers_handles = Vec::with_capacity(parallel);
+    let start = Instant::now();
+    for spawn_id in 0..parallel {
+        let handle = spawn_lbug_worker(&mut lbug, spawn_id, &rx, simulate).await?;
+        workers_handles.push(handle);
+    }
+
+    let _ = scheduler_handle.await;
+    drop(tx);
+
+    for handle in workers_handles {
+        let _ = handle.await;
+    }
+
+    let elapsed = start.elapsed();
+    info!(
+        "running {} queries took {:?}",
+        format_number(number_of_queries as u64),
+        elapsed
+    );
+
+    lbug.stop().await?;
+    Ok(())
+}
+
+async fn spawn_lbug_worker(
+    lbug: &mut Lbug,
+    worker_id: usize,
+    receiver: &Arc<Mutex<Receiver<Msg<PreparedQuery>>>>,
+    simulate: Option<usize>,
+) -> BenchmarkResult<JoinHandle<()>> {
+    info!("spawning worker");
+    let mut client = lbug.client()?;
+    let receiver = Arc::clone(receiver);
+    let handle = tokio::spawn(async move {
+        let worker_id = worker_id.to_string();
+        let worker_id_str = worker_id.as_str();
+        let mut counter = 0u32;
+        loop {
+            let received = receiver.lock().await.recv().await;
+
+            match received {
+                Some(prepared_query) => {
+                    let start_time = Instant::now();
+
+                    let r = client
+                        .execute_prepared_query(worker_id_str, &prepared_query, &simulate)
+                        .await;
+                    let duration = start_time.elapsed();
+                    match r {
+                        Ok(_) => {
+                            LBUG_SUCCESS_REQUESTS_DURATION_HISTOGRAM
+                                .observe(duration.as_secs_f64());
+                            counter += 1;
+                            if counter % 1000 == 0 {
+                                info!("worker {} processed {} queries", worker_id, counter);
+                            }
+                        }
+                        Err(e) => {
+                            LBUG_ERROR_REQUESTS_DURATION_HISTOGRAM.observe(duration.as_secs_f64());
+                            let seconds_wait = 3u64;
+                            info!(
+                                "worker {} failed to process query, not sleeping for {} seconds {:?}",
+                                worker_id, seconds_wait, e
+                            );
+                        }
+                    }
+                }
+                None => {
+                    info!("worker {} received None, exiting", worker_id);
+                    break;
+                }
+            }
+        }
+        info!("worker {} finished", worker_id);
+    });
+
+    Ok(handle)
+}
+
+async fn init_lbug(
+    size: Size,
+    force: bool,
+) -> BenchmarkResult<()> {
+    let spec = Spec::new(Users, size, Vendor::Lbug);
+    let mut lbug = Lbug::default();
+
+    if !force {
+        let dump_path = format!("./lbug-data/{}_db", size.to_string().to_lowercase());
+        if file_exists(dump_path.as_str()).await {
+            info!(
+                "Lbug dump file exists, skipping init, use --force to override ({})",
+                dump_path.as_str()
+            );
+            return Ok(());
+        }
+    }
+
+    lbug.clean_db().await?;
+    lbug.start().await?;
+    info!("writing schema");
+
+    let lbug_client = lbug.client()?;
+
+    let mut schema_iterator = spec.init_schema_iterator().await?;
+    while let Some(result) = schema_iterator.next().await {
+        match result {
+            Ok(schema_stmt) => {
+                let trimmed = schema_stmt.trim();
+                if trimmed.is_empty() || trimmed == ";" {
+                    continue;
+                }
+                info!("Executing schema: {}", trimmed);
+                lbug_client.execute_query(trimmed).await?;
+            }
+            Err(e) => {
+                error!("error loading schema: {}", e);
+            }
+        }
+    }
+
+    info!("schema done, writing data");
+
+    let mut data_iterator = spec.init_data_iterator().await?;
+    let mut count = 0u64;
+    let start = Instant::now();
+
+    while let Some(result) = data_iterator.next().await {
+        match result {
+            Ok(cypher_query) => {
+                let trimmed = cypher_query.trim();
+                if trimmed.is_empty() || trimmed == ";" {
+                    continue;
+                }
+                lbug_client.execute_query(trimmed).await?;
+                count += 1;
+                if count % 1000 == 0 {
+                    info!("Loaded {} queries", count);
+                }
+            }
+            Err(e) => {
+                error!("error {}", e);
+            }
+        }
+    }
+
+    let (node_count, relation_count) = lbug.graph_size()?;
+    info!(
+        "{} nodes and {} relations were imported at {:?}",
+        format_number(node_count),
+        format_number(relation_count),
+        start.elapsed()
+    );
+    info!("writing done, took: {:?}", start.elapsed());
+    lbug.stop().await?;
+    lbug.save_db(size).await?;
+
+    Ok(())
 }

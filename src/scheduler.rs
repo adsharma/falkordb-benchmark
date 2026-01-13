@@ -33,6 +33,15 @@ impl<Payload: Send + Sync> Msg<Payload> {
             offset_ms
         }
     }
+
+    pub fn new(payload: Payload) -> Self {
+        let start_time = Instant::now();
+        Msg {
+            start_time,
+            offset: 0,
+            payload,
+        }
+    }
 }
 /// schedule at a rate of msg_per_sec messages per second to sender for number_of_messages
 /// returns a handle to the spawned task
