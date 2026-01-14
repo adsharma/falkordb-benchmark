@@ -24,6 +24,8 @@ pub enum BenchmarkError {
     RedisError(#[from] redis::RedisError),
     #[error("Serde error: {0}")]
     SerdeError(#[from] serde_json::Error),
+    #[error("Lbug error: {0}")]
+    LbugError(#[from] lbug::Error),
     #[error("Process with name {0} not found")]
     ProcessNofFoundError(String),
     #[error("Tokio send error: {0}")]

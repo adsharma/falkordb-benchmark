@@ -7,7 +7,7 @@ use crate::{
     prometheus_metrics, CPU_USAGE_GAUGE, LBUG_CPU_USAGE_GAUGE, LBUG_MEM_USAGE_GAUGE,
     MEM_USAGE_GAUGE,
 };
-use lbug::{Database, SystemConfig};
+use lbug::{Connection, Database, SystemConfig};
 use std::env;
 use std::path::Path;
 use std::sync::Arc;
@@ -149,6 +149,20 @@ impl Lbug {
         }
     }
 
+    pub fn batch_client(&self) -> BenchmarkResult<LbugBatchClient> {
+        match &self.db {
+            Some(db) => Ok(LbugBatchClient::new(db.clone())),
+            None => Err(OtherError("Database not started".to_string())),
+        }
+    }
+
+    pub fn bulk_loader(&self) -> BenchmarkResult<LbugBulkLoader> {
+        match &self.db {
+            Some(db) => Ok(LbugBulkLoader::new(db.clone())),
+            None => Err(OtherError("Database not started".to_string())),
+        }
+    }
+
     pub fn graph_size(&self) -> BenchmarkResult<(u64, u64)> {
         match &self.db {
             Some(db) => {
@@ -157,6 +171,62 @@ impl Lbug {
             }
             None => Err(OtherError("Database not started".to_string())),
         }
+    }
+}
+
+pub struct LbugBatchClient {
+    db: Arc<lbug::Database>,
+}
+
+impl LbugBatchClient {
+    pub fn new(db: Arc<lbug::Database>) -> LbugBatchClient {
+        LbugBatchClient { db }
+    }
+
+    pub async fn execute_batch(
+        &self,
+        queries: &[String],
+    ) -> BenchmarkResult<()> {
+        let conn = Connection::new(&self.db)?;
+        for query in queries {
+            if query.trim().is_empty() || query.trim() == ";" {
+                continue;
+            }
+            conn.query(query)?;
+        }
+        Ok(())
+    }
+}
+
+pub struct LbugBulkLoader {
+    db: Arc<lbug::Database>,
+}
+
+impl LbugBulkLoader {
+    pub fn new(db: Arc<lbug::Database>) -> LbugBulkLoader {
+        LbugBulkLoader { db }
+    }
+
+    pub async fn load_csv(
+        &self,
+        table: &str,
+        csv_path: &str,
+    ) -> BenchmarkResult<()> {
+        let conn = Connection::new(&self.db)?;
+        let query = format!("COPY {} FROM '{}';", table, csv_path);
+        conn.query(&query)?;
+        Ok(())
+    }
+
+    pub async fn load_parquet(
+        &self,
+        table: &str,
+        parquet_path: &str,
+    ) -> BenchmarkResult<()> {
+        let conn = Connection::new(&self.db)?;
+        let query = format!("COPY {} FROM '{}';", table, parquet_path);
+        conn.query(&query)?;
+        Ok(())
     }
 }
 

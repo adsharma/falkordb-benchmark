@@ -739,20 +739,19 @@ async fn init_lbug(
 
     lbug.clean_db().await?;
     lbug.start().await?;
-    info!("writing schema");
-
-    let lbug_client = lbug.client()?;
+    info!("creating schema");
 
     let mut schema_iterator = spec.init_schema_iterator().await?;
     while let Some(result) = schema_iterator.next().await {
         match result {
             Ok(schema_stmt) => {
-                let trimmed = schema_stmt.trim();
+                let trimmed = schema_stmt.trim().to_string();
                 if trimmed.is_empty() || trimmed == ";" {
                     continue;
                 }
                 info!("Executing schema: {}", trimmed);
-                lbug_client.execute_query(trimmed).await?;
+                let client = lbug.client()?;
+                client.execute_query(&trimmed).await?;
             }
             Err(e) => {
                 error!("error loading schema: {}", e);
@@ -760,28 +759,28 @@ async fn init_lbug(
         }
     }
 
-    info!("schema done, writing data");
+    info!("schema done, loading data from Parquet");
 
-    let mut data_iterator = spec.init_data_iterator().await?;
-    let mut count = 0u64;
+    let bulk_loader = lbug.bulk_loader()?;
     let start = Instant::now();
 
-    while let Some(result) = data_iterator.next().await {
-        match result {
-            Ok(cypher_query) => {
-                let trimmed = cypher_query.trim();
-                if trimmed.is_empty() || trimmed == ";" {
-                    continue;
-                }
-                lbug_client.execute_query(trimmed).await?;
-                count += 1;
-                if count % 1000 == 0 {
-                    info!("Loaded {} queries", count);
-                }
+    match spec.parquet_prefix() {
+        Some(prefix) => {
+            let users_parquet = format!("{}_users.parquet", prefix);
+            let rels_parquet = format!("{}_rels.parquet", prefix);
+
+            if file_exists(&users_parquet).await {
+                info!("Loading users from {}", users_parquet);
+                bulk_loader.load_parquet("User", &users_parquet).await?;
             }
-            Err(e) => {
-                error!("error {}", e);
+
+            if file_exists(&rels_parquet).await {
+                info!("Loading relationships from {}", rels_parquet);
+                bulk_loader.load_parquet("Friend", &rels_parquet).await?;
             }
+        }
+        None => {
+            error!("No Parquet prefix configured for this spec");
         }
     }
 
@@ -792,7 +791,7 @@ async fn init_lbug(
         format_number(relation_count),
         start.elapsed()
     );
-    info!("writing done, took: {:?}", start.elapsed());
+    info!("loading done, took: {:?}", start.elapsed());
     lbug.stop().await?;
     lbug.save_db(size).await?;
 

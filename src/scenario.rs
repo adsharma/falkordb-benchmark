@@ -46,6 +46,7 @@ pub struct Spec<'a> {
     data_url: &'a str,
     index_url: &'a str,
     schema_url: Option<&'a str>,
+    parquet_prefix: Option<&'a str>,
 }
 
 impl Spec<'_> {
@@ -64,6 +65,7 @@ impl Spec<'_> {
                 data_url: "https://s3.eu-west-1.amazonaws.com/deps.memgraph.io/dataset/pokec/benchmark/pokec_small_import.cypher",
                 index_url: "https://s3.eu-west-1.amazonaws.com/deps.memgraph.io/dataset/pokec/benchmark/neo4j.cypher",
                 schema_url: Some("schema/lbug_users_small.cypher"),
+                parquet_prefix: Some("./lbug-data/pokec_small"),
             },
             (Name::Users, Size::Medium) => Spec {
                 name: Name::Users,
@@ -74,6 +76,7 @@ impl Spec<'_> {
                 data_url: "https://s3.eu-west-1.amazonaws.com/deps.memgraph.io/dataset/pokec/benchmark/pokec_medium_import.cypher",
                 index_url: "https://s3.eu-west-1.amazonaws.com/deps.memgraph.io/dataset/pokec/benchmark/neo4j.cypher",
                 schema_url: Some("schema/lbug_users_medium.cypher"),
+                parquet_prefix: Some("./lbug-data/pokec_medium"),
             },
             (Name::Users, Size::Large) => Spec {
                 name: Name::Users,
@@ -84,6 +87,7 @@ impl Spec<'_> {
                 data_url: "https://s3.eu-west-1.amazonaws.com/deps.memgraph.io/dataset/pokec/benchmark/pokec_large.setup.cypher.gz",
                 index_url: "https://s3.eu-west-1.amazonaws.com/deps.memgraph.io/dataset/pokec/benchmark/neo4j.cypher",
                 schema_url: Some("schema/lbug_users_large.cypher"),
+                parquet_prefix: Some("./lbug-data/pokec_large"),
             },
         }
     }
@@ -120,6 +124,10 @@ impl Spec<'_> {
                 "No schema URL configured for this vendor".to_string(),
             )),
         }
+    }
+
+    pub fn parquet_prefix(&self) -> Option<&str> {
+        self.parquet_prefix
     }
 
     pub async fn cache(
