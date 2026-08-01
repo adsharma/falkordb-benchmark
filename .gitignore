@@ -26,3 +26,4 @@ grafana-datasources.yml
 prometheus.yml
 .DS_Store
 
+lbug-data
