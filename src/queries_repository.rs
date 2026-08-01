@@ -320,6 +320,26 @@ impl UsersQueriesRepository {
                         .build()
                 },
             )
+            .add_query(
+                "aggregate_expansion_5",
+                QueryType::Read,
+                |random, _flavour| {
+                    QueryBuilder::new()
+                        .text("MATCH (s:User {id: $id})-->()-->()-->()-->()-->(n:User) RETURN DISTINCT n.id")
+                        .param("id", random.random_vertex())
+                        .build()
+                },
+            )
+            .add_query(
+                "aggregate_expansion_5_with_filter",
+                QueryType::Read,
+                |random, _flavour| {
+                    QueryBuilder::new()
+                        .text("MATCH (s:User {id: $id})-->()-->()-->()-->()-->(n:User)  WHERE n.age >= 18  RETURN DISTINCT n.id")
+                        .param("id", random.random_vertex())
+                        .build()
+                },
+            )
             .build();
 
         UsersQueriesRepository { queries_repository }

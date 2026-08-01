@@ -62,6 +62,8 @@ export const sidebarConfig: {
       layout: "col",
       icon: Search,
       options: [
+        { id: "aggregate_expansion_5", label: "Expand 5L" },
+        { id: "aggregate_expansion_5_with_filter", label: "Expand 5L (Filtered)" },
         { id: "aggregate_expansion_4", label: "Expand 4L" },
         { id: "aggregate_expansion_4_with_filter", label: "Expand 4L (Filtered)" },
         { id: "aggregate_expansion_3", label: "Expand 3L" },
