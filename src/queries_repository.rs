@@ -340,6 +340,56 @@ impl UsersQueriesRepository {
                         .build()
                 },
             )
+            .add_query(
+                "reachability_1",
+                QueryType::Read,
+                |_random, _flavour| {
+                    QueryBuilder::new()
+                        .text("MATCH (a:User {id: $start})-[:Friend*1..1]->(b:User) RETURN count(DISTINCT b) AS reachable")
+                        .param("start", 40692)
+                        .build()
+                },
+            )
+            .add_query(
+                "reachability_2",
+                QueryType::Read,
+                |_random, _flavour| {
+                    QueryBuilder::new()
+                        .text("MATCH (a:User {id: $start})-[:Friend*1..2]->(b:User) RETURN count(DISTINCT b) AS reachable")
+                        .param("start", 40692)
+                        .build()
+                },
+            )
+            .add_query(
+                "reachability_3",
+                QueryType::Read,
+                |_random, _flavour| {
+                    QueryBuilder::new()
+                        .text("MATCH (a:User {id: $start})-[:Friend*1..3]->(b:User) RETURN count(DISTINCT b) AS reachable")
+                        .param("start", 40692)
+                        .build()
+                },
+            )
+            .add_query(
+                "reachability_4",
+                QueryType::Read,
+                |_random, _flavour| {
+                    QueryBuilder::new()
+                        .text("MATCH (a:User {id: $start})-[:Friend*1..4]->(b:User) RETURN count(DISTINCT b) AS reachable")
+                        .param("start", 40692)
+                        .build()
+                },
+            )
+            .add_query(
+                "reachability_5",
+                QueryType::Read,
+                |_random, _flavour| {
+                    QueryBuilder::new()
+                        .text("MATCH (a:User {id: $start})-[:Friend*1..5]->(b:User) RETURN count(DISTINCT b) AS reachable")
+                        .param("start", 40692)
+                        .build()
+                },
+            )
             .build();
 
         UsersQueriesRepository { queries_repository }
