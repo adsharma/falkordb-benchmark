@@ -639,13 +639,41 @@ async fn run_lbug(
         format_number(number_of_queries as u64)
     );
 
-    let (scheduler_handle, start) =
-        scheduler::spawn_scheduler::<PreparedQuery>(mps, tx.clone(), queries);
+    // Warmup: collect the distinct queries so workers can prepare their
+    // statements before the timed section starts (parse/plan cost is excluded
+    // from the measurement).
+    let mut warmup: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for query in &queries {
+        warmup
+            .entry(query.q_name.clone())
+            .or_insert_with(|| query.query.text.clone());
+    }
+    let warmup: Vec<(String, String)> = warmup.into_iter().collect();
+
+    let (ready_tx, mut ready_rx) = tokio::sync::mpsc::channel::<()>(parallel);
     let mut workers_handles = Vec::with_capacity(parallel);
     for spawn_id in 0..parallel {
-        let handle = spawn_lbug_worker(&mut lbug, spawn_id, &rx, simulate).await?;
+        let handle = spawn_lbug_worker(
+            &mut lbug,
+            spawn_id,
+            &rx,
+            ready_tx.clone(),
+            warmup.clone(),
+            simulate,
+        )
+        .await?;
         workers_handles.push(handle);
     }
+    drop(ready_tx);
+
+    // Wait until every worker has prepared its statements.
+    for _ in 0..parallel {
+        ready_rx.recv().await;
+    }
+    info!("workers ready, starting timed run");
+
+    let (scheduler_handle, start) =
+        scheduler::spawn_scheduler::<PreparedQuery>(mps, tx.clone(), queries);
 
     let _ = scheduler_handle.await;
     drop(tx);
@@ -669,6 +697,8 @@ async fn spawn_lbug_worker(
     lbug: &mut Lbug,
     worker_id: usize,
     receiver: &Arc<Mutex<Receiver<Msg<PreparedQuery>>>>,
+    ready_tx: tokio::sync::mpsc::Sender<()>,
+    warmup: Vec<(String, String)>,
     simulate: Option<usize>,
 ) -> BenchmarkResult<JoinHandle<()>> {
     info!("spawning worker");
@@ -677,6 +707,16 @@ async fn spawn_lbug_worker(
     let handle = tokio::spawn(async move {
         let worker_id = worker_id.to_string();
         let worker_id_str = worker_id.as_str();
+        // Warmup: prepare every distinct query before the timed section starts.
+        for (q_name, text) in &warmup {
+            if let Err(e) = client.prepare_query(q_name, text) {
+                error!(
+                    "worker {} failed to prepare {}: {:?}",
+                    worker_id_str, q_name, e
+                );
+            }
+        }
+        let _ = ready_tx.send(()).await;
         let mut counter = 0u32;
         loop {
             let received = receiver.lock().await.recv().await;

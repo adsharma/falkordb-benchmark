@@ -45,6 +45,24 @@ impl LbugClient {
         })
     }
 
+    /// Prepare a statement up front (warmup), outside the timed section, so the
+    /// measured per-query cost is pure execution. Idempotent per query name.
+    pub fn prepare_query(
+        &mut self,
+        q_name: &str,
+        text: &str,
+    ) -> BenchmarkResult<()> {
+        if self.prepared.contains_key(q_name) {
+            return Ok(());
+        }
+        let statement = self.conn.prepare(text).map_err(|e| {
+            OtherError(format!("Failed to prepare query {}: {:?}", q_name, e))
+        })?;
+        self.prepared
+            .insert(q_name.to_string(), LbugPreparedStatement(statement));
+        Ok(())
+    }
+
     pub async fn execute_query(
         &self,
         query: &str,
