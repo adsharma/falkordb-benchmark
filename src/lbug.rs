@@ -144,9 +144,16 @@ impl Lbug {
 
     pub fn client(&self) -> BenchmarkResult<LbugClient> {
         match &self.db {
-            Some(db) => Ok(LbugClient::new(db.clone())),
+            Some(db) => LbugClient::new(db.clone()),
             None => Err(OtherError("Database not started".to_string())),
         }
+    }
+
+    /// Build table statistics once during warmup so the planner can use them.
+    pub async fn analyze(&self) -> BenchmarkResult<()> {
+        info!("Building table statistics with ANALYZE");
+        let client = self.client()?;
+        client.execute_query("ANALYZE").await
     }
 
     pub fn batch_client(&self) -> BenchmarkResult<LbugBatchClient> {
@@ -165,10 +172,7 @@ impl Lbug {
 
     pub fn graph_size(&self) -> BenchmarkResult<(u64, u64)> {
         match &self.db {
-            Some(db) => {
-                let client = LbugClient::new(db.clone());
-                client.graph_size()
-            }
+            Some(db) => LbugClient::new(db.clone())?.graph_size(),
             None => Err(OtherError("Database not started".to_string())),
         }
     }

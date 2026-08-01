@@ -130,7 +130,7 @@ async fn run_neo4j(
     // stop neo4j if it is running
     neo4j.stop(false).await?;
     let (queries_metadata, queries) = read_queries(file_name).await?;
-    let number_of_queries = queries_metadata.size;
+    let number_of_queries = queries.len();
     let spec = Spec::new(Users, queries_metadata.dataset, Vendor::Neo4j);
     neo4j.restore_db(spec).await?;
     // start neo4j
@@ -275,7 +275,7 @@ async fn run_falkor(
 
     // iterate over queries and send them to the workers
 
-    let number_of_queries = queries_metadata.size;
+    let number_of_queries = queries.len();
     info!(
         "running {} queries",
         format_number(number_of_queries as u64)
@@ -620,6 +620,7 @@ async fn run_lbug(
 
     lbug.dump_exists_or_error(queries_metadata.dataset).await?;
     lbug.restore_db(queries_metadata.dataset).await?;
+    lbug.analyze().await?;
 
     let (node_count, relation_count) = lbug.graph_size()?;
 
@@ -632,7 +633,7 @@ async fn run_lbug(
     let (tx, rx) = tokio::sync::mpsc::channel::<Msg<PreparedQuery>>(20 * parallel);
     let rx: Arc<Mutex<Receiver<Msg<PreparedQuery>>>> = Arc::new(Mutex::new(rx));
 
-    let number_of_queries = queries_metadata.size;
+    let number_of_queries = queries.len();
     info!(
         "running {} queries",
         format_number(number_of_queries as u64)
@@ -742,6 +743,7 @@ async fn init_lbug(
     info!("creating schema");
 
     let mut schema_iterator = spec.init_schema_iterator().await?;
+    let client = lbug.client()?;
     while let Some(result) = schema_iterator.next().await {
         match result {
             Ok(schema_stmt) => {
@@ -750,7 +752,6 @@ async fn init_lbug(
                     continue;
                 }
                 info!("Executing schema: {}", trimmed);
-                let client = lbug.client()?;
                 client.execute_query(&trimmed).await?;
             }
             Err(e) => {

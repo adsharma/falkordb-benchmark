@@ -1,30 +1,55 @@
 use crate::error::BenchmarkError::OtherError;
 use crate::error::BenchmarkResult;
+use crate::query::QueryParam;
 use crate::queries_repository::PreparedQuery;
 use crate::scheduler::Msg;
 use crate::{LBUG_MSG_DEADLINE_OFFSET_GAUGE, OPERATION_COUNTER, OPERATION_ERROR_COUNTER};
-use lbug::Connection;
+use lbug::{Connection, PreparedStatement, Value};
+use std::collections::HashMap;
 use std::hint::black_box;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
 use tracing::error;
 
+/// PreparedStatement is !Send because it wraps a cxx opaque pointer, but each
+/// statement is owned by a single LbugClient used by a single worker task at a
+/// time, so it is never accessed from two threads concurrently. The underlying
+/// C++ object has no thread affinity — the same assumption the lbug crate
+/// itself makes for [`Connection`] (`unsafe impl Sync`).
+struct LbugPreparedStatement(PreparedStatement);
+
+// SAFETY: each LbugPreparedStatement lives inside one LbugClient, which is
+// moved into exactly one worker task and used only by that task.
+unsafe impl Send for LbugPreparedStatement {}
+
 pub struct LbugClient {
-    db: Arc<lbug::Database>,
+    /// One connection reused for every query. Creating a new Connection per
+    /// query used to dominate the lbug workload; the leaked Arc keeps the
+    /// shared Database alive for the 'static connection (a few bytes each).
+    conn: Connection<'static>,
+    /// Prepared statements cached per query name, so each distinct query is
+    /// parsed once and then executed with bound parameters ($start, $id, ...).
+    prepared: HashMap<String, LbugPreparedStatement>,
 }
 
 impl LbugClient {
-    pub fn new(db: Arc<lbug::Database>) -> LbugClient {
-        LbugClient { db }
+    pub fn new(db: Arc<lbug::Database>) -> BenchmarkResult<LbugClient> {
+        // Box::leak keeps one Arc alive for the 'static connection; the Database
+        // instance itself is shared with the caller (same Arc allocation).
+        let db: &'static lbug::Database = &**Box::leak(Box::new(db));
+        let conn = Connection::new(db).map_err(|e| OtherError(e.to_string()))?;
+        Ok(LbugClient {
+            conn,
+            prepared: HashMap::new(),
+        })
     }
 
     pub async fn execute_query(
         &self,
         query: &str,
     ) -> BenchmarkResult<()> {
-        let conn = Connection::new(&self.db).map_err(|e| OtherError(e.to_string()))?;
-        let lbug_result = conn.query(query);
+        let lbug_result = self.conn.query(query);
 
         match lbug_result {
             Ok(result) => {
@@ -49,7 +74,6 @@ impl LbugClient {
         } = msg;
 
         let worker_id = worker_id.as_ref();
-        let query_str = query.text.as_str();
         let offset = msg.compute_offset_ms();
 
         LBUG_MSG_DEADLINE_OFFSET_GAUGE.set(offset);
@@ -65,9 +89,25 @@ impl LbugClient {
             return Ok(());
         }
 
+        // Prepare each distinct query once, then execute it with bound params
+        // (the query text keeps the $placeholders).
+        if !self.prepared.contains_key(q_name.as_str()) {
+            let statement = self.conn.prepare(query.text.as_str()).map_err(|e| {
+                OtherError(format!("Failed to prepare query {}: {:?}", q_name, e))
+            })?;
+            self.prepared
+                .insert(q_name.clone(), LbugPreparedStatement(statement));
+        }
+        let prepared = &mut self.prepared.get_mut(q_name.as_str()).unwrap().0;
+
+        let params: Vec<(&str, Value)> = query
+            .params
+            .iter()
+            .map(|(k, v)| (k.as_str(), param_to_value(v)))
+            .collect();
+
         let start = Instant::now();
-        let conn = Connection::new(&self.db).map_err(|e| OtherError(e.to_string()))?;
-        let lbug_result = conn.query(query_str);
+        let lbug_result = self.conn.execute(prepared, params);
 
         OPERATION_COUNTER
             .with_label_values(&["lbug", worker_id, "", q_name, "", ""])
@@ -87,7 +127,7 @@ impl LbugClient {
                     .inc();
                 error!(
                     "Error executing query: {}, the error is: {:?}",
-                    query_str, e
+                    query.text, e
                 );
                 return Err(OtherError(format!("Lbug error: {:?}", e)));
             }
@@ -101,14 +141,14 @@ impl LbugClient {
     }
 
     pub fn graph_size(&self) -> BenchmarkResult<(u64, u64)> {
-        let conn = Connection::new(&self.db).map_err(|e| OtherError(e.to_string()))?;
-        let node_result = conn
+        let node_result = self
+            .conn
             .query("MATCH (n) RETURN count(n) as count")
             .map_err(|e| OtherError(format!("Lbug error: {:?}", e)))?;
         let node_count = Self::extract_count(node_result)?;
 
-        let conn = Connection::new(&self.db).map_err(|e| OtherError(e.to_string()))?;
-        let rel_result = conn
+        let rel_result = self
+            .conn
             .query("MATCH ()-->() RETURN count(*) AS relationshipCount")
             .map_err(|e| OtherError(format!("Lbug error: {:?}", e)))?;
         let relation_count = Self::extract_count(rel_result)?;
@@ -126,5 +166,14 @@ impl LbugClient {
         } else {
             Ok(0)
         }
+    }
+}
+
+fn param_to_value(param: &QueryParam) -> Value {
+    match param {
+        QueryParam::String(s) => Value::String(s.clone()),
+        QueryParam::Integer(i) => Value::Int64(i64::from(*i)),
+        QueryParam::Float(f) => Value::Double(f64::from(*f)),
+        QueryParam::Boolean(b) => Value::Bool(*b),
     }
 }
