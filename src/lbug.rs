@@ -98,7 +98,7 @@ impl Lbug {
             self.db_path,
             target.as_str()
         );
-        create_directory_if_not_exists(target.as_str()).await?;
+        create_directory_if_not_exists(LBUG_DATA_DIR).await?;
         fs::copy(&self.db_path, target.as_str()).await?;
         Ok(())
     }
