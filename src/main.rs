@@ -152,10 +152,10 @@ async fn run_neo4j(
     // prepare the mpsc channel
     let (tx, rx) = tokio::sync::mpsc::channel::<Msg<PreparedQuery>>(20 * parallel);
     let rx: Arc<Mutex<Receiver<Msg<PreparedQuery>>>> = Arc::new(Mutex::new(rx));
-    let scheduler_handle = scheduler::spawn_scheduler::<PreparedQuery>(mps, tx.clone(), queries);
+    let (scheduler_handle, start) =
+        scheduler::spawn_scheduler::<PreparedQuery>(mps, tx.clone(), queries);
     let mut workers_handles = Vec::with_capacity(parallel);
 
-    let start = Instant::now();
     for spawn_id in 0..parallel {
         let handle = spawn_neo4j_worker(client.clone(), spawn_id, &rx, simulate).await?;
         workers_handles.push(handle);
@@ -281,10 +281,10 @@ async fn run_falkor(
         format_number(number_of_queries as u64)
     );
 
-    let scheduler_handle = scheduler::spawn_scheduler::<PreparedQuery>(mps, tx.clone(), queries);
+    let (scheduler_handle, start) =
+        scheduler::spawn_scheduler::<PreparedQuery>(mps, tx.clone(), queries);
     let mut workers_handles = Vec::with_capacity(parallel);
     // start workers
-    let start = Instant::now();
     for spawn_id in 0..parallel {
         let handle = spawn_falkor_worker(&falkor, spawn_id, &rx, simulate).await?;
         workers_handles.push(handle);
@@ -639,9 +639,9 @@ async fn run_lbug(
         format_number(number_of_queries as u64)
     );
 
-    let scheduler_handle = scheduler::spawn_scheduler::<PreparedQuery>(mps, tx.clone(), queries);
+    let (scheduler_handle, start) =
+        scheduler::spawn_scheduler::<PreparedQuery>(mps, tx.clone(), queries);
     let mut workers_handles = Vec::with_capacity(parallel);
-    let start = Instant::now();
     for spawn_id in 0..parallel {
         let handle = spawn_lbug_worker(&mut lbug, spawn_id, &rx, simulate).await?;
         workers_handles.push(handle);
